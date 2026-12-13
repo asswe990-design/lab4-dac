@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    name: Автотесты pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Установка зависимостей
+        run: pip install -r requirements.txt
+        working-directory: backend
+      - name: Запуск тестов
+        run: pytest -v
+        working-directory: backend
+
+  docker-demo:
+    name: docker compose up и сценарий DAC
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Конфигурация из .env.example
+        run: cp .env.example .env
+      - name: Запуск проекта
+        run: docker compose up -d --build
+      - name: Ожидание backend
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:8000/api/health && exit 0
+            sleep 2
+          done
+          docker compose logs
+          exit 1
+      - name: Frontend отдаёт страницу и проксирует /api
+        run: |
+          curl -sf http://localhost:8080/ -o index.html
+          grep -q '<div id="root">' index.html
+          curl -sf http://localhost:8080/api/health
+      - name: Сценарий дискреционного доступа (demo.sh)
+        run: |
+          bash demo.sh | tee demo.log
+          CODES=$(grep -o 'HTTP [0-9]*' demo.log | awk '{print $2}' | tr '\n' ' ')
+          echo "Коды ответов: $CODES"
+          [ "$CODES" = "201 201 201 201 403 403 200 200 403 403 403 200 403 " ]
+      - name: Пароли в базе хранятся только в виде Argon2id
+        run: |
+          docker compose exec -T db psql -U lab4 -d lab4 -c "select id, login, left(password_hash, 32) as hash from users;"
+          BAD=$(docker compose exec -T db psql -U lab4 -d lab4 -tA -c "select count(*) from users where password_hash not like '\$argon2id\$%';")
+          echo "Паролей не в формате Argon2id: $BAD"
+          [ "$BAD" = "0" ]
+      - name: Логи backend
+        if: always()
+        run: docker compose logs backend --tail 40
